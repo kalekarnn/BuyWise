@@ -1,4 +1,8 @@
-# BuyWise Agent
+<p align="center">
+  <img src="public/icons/icon-128.png" alt="BuyWise Agent logo" width="96" height="96" />
+</p>
+
+<h1 align="center">BuyWise Agent</h1>
 
 **BuyWise Agent** is a standalone **Manifest V3 Chrome extension** (React 19, TypeScript, Vite, Tailwind CSS v4) that compares products across open **Amazon India** and **Flipkart** tabs using a real multi-turn **Gemini Flash** tool-calling loop, category-aware attribute extraction, deterministic cost/scoring calculations, live activity streaming, and evidence-grounded recommendation validation.
 
@@ -187,14 +191,95 @@ Measured 5-turn input token savings (offline `chars/4` estimate):
 
 ---
 
-## Agent Loop Explanation (`src/services/agent/agentLoop.ts`)
+## Agentic Loop — How It Works & Functions Called (`src/services/agent/agentLoop.ts`)
 
-1. **Full-history stateless loop:** Sends the entire accumulated `history` (`user_input`, `thought` signatures, `model_output`, `function_call`, `function_result`) on every turn with `store: false`, using compacted tool results inside history and full payloads in the UI.
-2. **Multiple tool calls per turn:** Validates tool name, argument types, and selected-tab scope before running every tool call.
-3. **No hidden reasoning leakage:** Thought signatures stay in memory for replay; hidden reasoning text is never emitted to the UI timeline.
-4. **No-repeat inspection & extraction guards:** Prevents looping on unavailable specs (`alreadyChecked: true`) and avoids duplicating identical extraction results for the same tab.
-5. **Limits, timeouts & instant cancellation:** `DEFAULT_MAX_TURNS = 8`, `35s` per-turn timeout, `120s` total timeout, and **Stop** aborts the active `fetch()` inside the background service worker immediately.
-6. **Budget-honesty guard & schema retry:** Downgrades `within_budget` to `unknown` when price/delivery is incomplete; retries once with exact schema errors if final JSON fails validation.
+BuyWise runs a **real, multi-turn, stateless tool-calling loop** where Gemini decides which tools to call next based on the complete accumulated conversation and tool history (`store: false`).
+
+### Visual Flow (for presentations)
+
+```
+User clicks "Start comparison"
+        │
+        ▼
+buildInitialUserPrompt()  ──► initializes history = [user_input]
+        │
+        ▼
+┌─────────────────── Loop: turn = 1 .. maxTurns (default: 8) ───────────────────┐
+│                                                                               │
+│  1. Check abort / remaining total timeout (120s) via createTurnAbortSignal()  │
+│  2. inferRequestPurpose()  ──► selects turn purpose                           │
+│  3. selectMaxOutputTokens() ──► sets task-appropriate output cap              │
+│  4. estimateRequestInputTokens() ──► logs offline input estimate              │
+│  5. modelClient.createTurn() ──► sends FULL history + system instruction      │
+│                                  + tool schemas (+ JSON schema when ready)    │
+│                                  └─ MV3 Worker: runGeminiRestTurn()           │
+│                                     • buildInteractionsRequestBody()          │
+│                                     • SSE streaming + x-goog-api-key header   │
+│                                     • computeBackoffDelayMs() (429/500/502/503)
+│                                     • extractGeminiUsageMetadata()            │
+│  6. buildTokenUsageRecord() ──► records actual API usage vs estimate          │
+│  7. Push returned model steps verbatim into history                           │
+│                                                                               │
+│        ┌── Model returned function_call step(s)? ─────────────────────┐       │
+│        │ YES                                                       NO │       │
+│        ▼                                                              ▼       │
+│  For each call (can be multiple per turn):        extractCombinedModelText()  │
+│   • buildToolActionSummary() ──► UI label                 │                   │
+│   • executeAgentToolCall()                                ▼                   │
+│       ├─ assertTabInScope()               validateStructuredRecommendation()  │
+│       └─ runs real TS tool (extract,        ├─ Valid ──► return verdict       │
+│          deep extract, inspect, cost,       ├─ No tools called on Turn 1 ──►  │
+│          compare, score, or validate)       │  nudge once to extract first    │
+│   • onActivity() ──► sends FULL payload     └─ Schema errors ──► retry ONCE   │
+│     to UI Activity timeline                    with exact errors in history   │
+│   • compactToolPayloadForModel() /                                            │
+│     duplicate-extraction stub                                                 │
+│   • Push function_result into history                                         │
+│   • emitPartial() ──► live UI update                                          │
+│        │                                                                      │
+│        └──────────────────────► next turn ────────────────────────────────────┘
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Functions Called Inside the Loop
+
+| Stage | Function | File | What It Does |
+| --- | --- | --- | --- |
+| **Setup** | `runBuyWiseAgentLoop()` | `src/services/agent/agentLoop.ts` | Orchestrates the entire multi-turn loop, timeouts, retries, state, and final output. |
+| **Prompting** | `buildInitialUserPrompt()` | `src/services/agent/prompts.ts` | Builds the initial `user_input` containing selected tabs, budget, category, preset, weights, and priorities. |
+| **Timeout / Cancel** | `createTurnAbortSignal()` | `src/services/agent/agentLoop.ts` | Combines user **Stop** cancellation with the per-turn (`35s`) and total (`120s`) time limits. |
+| **Budgeting & Metrics** | `inferRequestPurpose()` | `src/services/agent/contextOptimizer.ts` | Labels the upcoming turn (`product_extraction`, `comparison_and_cost`, `scoring_evaluation`, `recommendation_validation`, `final_recommendation`, or `schema_retry`). |
+| **Output Cap** | `selectMaxOutputTokens()` | `src/services/agent/contextOptimizer.ts` | Caps output tokens per turn (`768` extraction, `1024` compare/score/validate, `1536` final/retry). |
+| **Pre-call Estimate** | `estimateRequestInputTokens()` | `src/services/agent/contextOptimizer.ts` | Estimates input tokens (`chars/4`) across system instruction, tools, full history, and schema before calling Gemini. |
+| **Model Call** | `runGeminiRestTurn()` | `src/background/geminiRest.ts` | Sends the streaming SSE request directly to Gemini Interactions API from the MV3 background worker (no local server). |
+| **Request Builder** | `buildInteractionsRequestBody()` | `src/background/geminiRest.ts` | Formats `model`, `input`, `store: false`, `system_instruction`, `tools`, `response_format`, and `generation_config.max_output_tokens`. |
+| **Rate-Limit Guard** | `computeBackoffDelayMs()` | `src/background/geminiRest.ts` | Computes bounded exponential backoff with jitter (honoring `Retry-After`) for HTTP `429`/`500`/`502`/`503`. Never retries `400`/`401`/`403`/`404`. |
+| **Usage Parsing** | `extractGeminiUsageMetadata()` | `src/background/geminiRest.ts` | Extracts actual token counts from Gemini responses (`usage` / `usage_metadata` / `usageMetadata`) when provided. |
+| **Usage Tracking** | `buildTokenUsageRecord()` & `summarizeTokenUsage()` | `src/services/agent/contextOptimizer.ts` | Records each turn's metrics and aggregates totals without ever conflating estimates with actual API counts. |
+| **Tool Execution** | `executeAgentToolCall()` | `src/services/agent/toolExecutor.ts` | Validates tool names and argument shapes, then dispatches to the real deterministic tool implementation. |
+| **Scope Security** | `assertTabInScope()` | `src/services/agent/toolExecutor.ts` | Blocks any `tabId` that was not explicitly selected by the user (`SCOPE_VIOLATION`). |
+| **UI Summary** | `buildToolActionSummary()` | `src/services/agent/actionSummary.ts` | Generates readable step descriptions for the live Activity timeline. |
+| **History Compaction** | `compactToolPayloadForModel()` | `src/services/agent/contextOptimizer.ts` | Trims redundant/UI-only fields before appending `function_result` to model history while keeping the **full uncompacted payload** in the UI. |
+| **Final Text** | `extractCombinedModelText()` | `src/services/agent/agentLoop.ts` | Collects text blocks from `model_output` steps when Gemini stops requesting tools. |
+| **Verdict Guard** | `validateStructuredRecommendation()` | `src/services/agent/recommendationSchema.ts` | Verifies the final JSON schema, grounds `recommendedTabId`/price/URL against tool outputs, and downgrades dishonest `within_budget` claims. |
+
+### Typical 5-Turn Execution Walkthrough
+
+| Turn | Purpose | Model Action / Tool Calls | Why It Matters |
+| --- | --- | --- | --- |
+| **Turn 1** | `product_extraction` | Requests `extract_product_details` or `deep_extract_product_details` for each selected tab (in parallel) | Grounds all facts in real DOM/JSON-LD data instead of guessing. |
+| **Turn 2** | `comparison_and_cost` | Calls `inspect_product_specs` (for missing specs), `calculate_total_cost`, and `compare_products` | Checks hidden/missing specs once, computes exact INR totals, detects category mismatches & variant differences. |
+| **Turn 3** | `scoring_evaluation` | Calls `score_product_fit` for each extracted product | Computes transparent 0–100 scores using user weights & missing-data coverage (never treats unknowns as zero). |
+| **Turn 4** | `recommendation_validation` | Calls `validate_recommendation` on the leading candidate | Audits claimed price, delivery fee, budget status, and specs against authoritative tool results. |
+| **Turn 5** | `final_recommendation` | Emits structured JSON recommendation (with `RECOMMENDATION_RESPONSE_FORMAT`) | Validated by `validateStructuredRecommendation()`; displayed as the final verified card. |
+
+### Key Safety & Reliability Guarantees
+
+1. **Full-history stateless replay:** Sends the entire accumulated `history` (`user_input`, `thought` signatures, `model_output`, `function_call`, `function_result`) on every turn with `store: false`, pairing every `function_result` with its matching `call_id` and `name`.
+2. **No hidden reasoning leakage:** Thought signatures stay in memory for accurate replay; hidden model reasoning text is never emitted to the UI timeline.
+3. **No-repeat guards:** Prevents looping on unavailable specs (`alreadyChecked: true`) and replaces repeated extractions for the same tab with a compact stub.
+4. **Limits, timeouts & instant cancellation:** `DEFAULT_MAX_TURNS = 8`, `35s` per-turn timeout, `120s` total timeout, and clicking **Stop** aborts the active `fetch()` inside the background service worker immediately.
+5. **Budget-honesty guard & single retry:** Downgrades `within_budget` to `unknown` when price/delivery is incomplete; nudges once if Turn 1 skipped tool extraction; retries once with exact schema errors if final JSON fails validation.
 
 ---
 
