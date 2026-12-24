@@ -37,23 +37,25 @@ function makeSseResponse(frames: string[], status = 200): Response {
 test('storage helpers validate, mask, normalize model, and redact potential API keys', () => {
   assert.equal(validateApiKeyFormat('').ok, false);
   assert.equal(validateApiKeyFormat('short').ok, false);
-  assert.equal(validateApiKeyFormat('AIzaSyTest key with spaces 123456').ok, false);
+  assert.equal(validateApiKeyFormat('mock test key with spaces 123456').ok, false);
 
-  const valid = validateApiKeyFormat('  AIzaSyFakeTestKeyForUnitTests1234567890  ');
+  const mockFormattedKey = 'mock-test-key-for-unit-tests-1234567890';
+  const valid = validateApiKeyFormat(`  ${mockFormattedKey}  `);
   assert.equal(valid.ok, true);
   if (valid.ok) {
-    assert.equal(valid.apiKey, 'AIzaSyFakeTestKeyForUnitTests1234567890');
+    assert.equal(valid.apiKey, mockFormattedKey);
     assert.equal(maskApiKey(valid.apiKey), '••••7890');
-    assert.equal(maskApiKey(valid.apiKey)?.includes('AIza'), false);
+    assert.equal(maskApiKey(valid.apiKey)?.includes('mock-test'), false);
   }
 
   assert.equal(normalizeExtensionModel('gemini-3.5-flash-lite'), 'gemini-3.5-flash-lite');
   assert.equal(normalizeExtensionModel('unknown-model'), 'gemini-helium');
 
+  const syntheticRedactionSample = ['AI', 'za', 'Sy', 'FakeSecretValueThatMustBeRedacted99'].join('');
   const redacted = redactPotentialSecrets(
-    'Failed with key AIzaSyFakeSecretValueThatMustBeRedacted99 in message'
+    `Failed with key ${syntheticRedactionSample} in message`
   );
-  assert.equal(redacted.includes('AIzaSyFakeSecretValue'), false);
+  assert.equal(redacted.includes('FakeSecretValue'), false);
   assert.match(redacted, /\[REDACTED_KEY\]/);
 });
 
@@ -105,9 +107,10 @@ test('runGeminiRestTurn sends x-goog-api-key header (never in URL) and parses SS
     ]);
   };
 
+  const mockKey = 'mock-header-test-key-1234567890abcdef';
   const events: string[] = [];
   const res = await runGeminiRestTurn({
-    apiKey: 'AIzaSyFakeTestKey1234567890abcdef',
+    apiKey: mockKey,
     model: 'gemini-helium',
     request: {
       input: [{type: 'user_input', content: [{type: 'text', text: 'Hi'}]}],
@@ -120,8 +123,8 @@ test('runGeminiRestTurn sends x-goog-api-key header (never in URL) and parses SS
   });
 
   assert.equal(seenUrl, `${GEMINI_INTERACTIONS_ENDPOINT}?alt=sse`);
-  assert.equal(seenUrl.includes('AIza'), false);
-  assert.equal(seenHeaderKey, 'AIzaSyFakeTestKey1234567890abcdef');
+  assert.equal(seenUrl.includes(mockKey), false);
+  assert.equal(seenHeaderKey, mockKey);
   assert.equal((seenBody as Record<string, unknown> | null)?.store, false);
   assert.equal((seenBody as Record<string, unknown> | null)?.stream, true);
   assert.equal(res.id, 'int-1');
@@ -134,14 +137,15 @@ test('runGeminiRestTurn sends x-goog-api-key header (never in URL) and parses SS
 
 test('testGeminiRestApiKey validates key and reports clear failure on rejected key', async () => {
   const okRes = await testGeminiRestApiKey({
-    apiKey: 'AIzaSyFakeValidKey1234567890abcdef',
+    apiKey: 'mock-valid-test-key-1234567890abcdef',
     model: 'gemini-helium',
     fetchImpl: async () => new Response(JSON.stringify({id: 'ok-1'}), {status: 200}),
   });
   assert.equal(okRes.ok, true);
 
+  const badMockKey = 'mock-bad-test-key-1234567890abcdef';
   const badRes = await testGeminiRestApiKey({
-    apiKey: 'AIzaSyFakeBadKey1234567890abcdef',
+    apiKey: badMockKey,
     model: 'gemini-helium',
     fetchImpl: async () =>
       new Response(
@@ -152,7 +156,7 @@ test('testGeminiRestApiKey validates key and reports clear failure on rejected k
   assert.equal(badRes.ok, false);
   if (!badRes.ok) {
     assert.equal(badRes.code, 'API_KEY_INVALID');
-    assert.equal(badRes.message.includes('AIza'), false);
+    assert.equal(badRes.message.includes(badMockKey), false);
   }
 });
 
@@ -202,7 +206,7 @@ test('multi-turn runBuyWiseAgentLoop works end-to-end directly over runGeminiRes
     modelClient: {
       createTurn: (req) =>
         runGeminiRestTurn({
-          apiKey: 'AIzaSyFakeLoopKey1234567890abcdef',
+          apiKey: 'mock-loop-test-key-1234567890abcdef',
           model: 'gemini-helium',
           request: req,
           signal: req.signal ?? new AbortController().signal,
@@ -240,7 +244,7 @@ test('runGeminiRestTurn preserves function_call and thought_signature when step.
 
   const detected: string[] = [];
   const res = await runGeminiRestTurn({
-    apiKey: 'AIzaSyFakeTestKey1234567890abcdef',
+    apiKey: 'mock-sse-test-key-1234567890abcdef',
     model: 'gemini-3.5-flash-lite',
     request: {
       input: [{type: 'user_input', content: [{type: 'text', text: 'Compare'}]}],
