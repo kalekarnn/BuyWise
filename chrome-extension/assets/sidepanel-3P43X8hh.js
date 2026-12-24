@@ -1,0 +1,1 @@
+import{r as e,s as t,t as n}from"./src-ab71NY4c.js";var r=t(),i=e();r.createRoot(document.getElementById(`root`)).render(i.jsx(`div`,{className:`h-screen w-full overflow-hidden bg-[#0A1120]`,children:i.jsx(n,{})}));

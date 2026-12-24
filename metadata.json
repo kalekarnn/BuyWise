@@ -1,0 +1,6 @@
+{
+  "name": "BuyWise Agent",
+  "description": "A Manifest V3 Chrome extension side panel for selecting and comparing products across open Amazon India and Flipkart tabs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
