@@ -11,13 +11,14 @@
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │ Chrome Side Panel (chrome-extension/sidepanel.html — React 19 + TW v4)  │
-│  ├─ Products tab: live chrome.tabs discovery OR isolated Demo scenarios │
+│  ├─ Products tab: live chrome.tabs discovery for Amazon IN & Flipkart   │
 │  ├─ Category & preferences: Auto-detect / override (Electronics,        │
 │  │   Clothing, Footwear, Home & kitchen, Beauty & personal care,        │
 │  │   Sports & fitness, General) + presets & budget                      │
 │  ├─ Settings screen: enter, update, test & remove Gemini API key        │
 │  ├─ Activity timeline: smart extraction stages, Retry Extraction,       │
-│  │                     tool calls, args, expandable results, errors     │
+│  │                     tool calls, args, expandable results, errors,    │
+│  │                     & per-turn token usage summary (API vs est.)     │
 │  └─ Recommendation: verified card, validation check, scoring breakdown, │
 │                     comparison table (links + timestamps + variants)    │
 └───────────────────────────────┬─────────────────────────────────────────┘
@@ -27,7 +28,8 @@
 │ MV3 Background Service Worker (chrome-extension/background.js)          │
 │  ├─ Reads user API key & model from chrome.storage.local                │
 │  ├─ Sends direct SSE requests using x-goog-api-key header               │
-│  ├─ Streams non-reasoning progress events & handles instant Stop/cancel │
+│  ├─ Applies max_output_tokens & exponential backoff (429/500/502/503)   │
+│  ├─ Parses usageMetadata & streams non-reasoning progress/Stop cancel   │
 │  └─ Classifies invalid keys, quota limits, 404s, timeouts, net errors   │
 └───────────────────────────────┬─────────────────────────────────────────┘
                                 ▼
@@ -44,19 +46,20 @@
 | --- | --- |
 | `public/manifest.json` | Manifest V3 config (`sidePanel`, `scripting`, `storage`, Amazon India, Flipkart, and Gemini API host permissions) |
 | `src/background/serviceWorker.ts` | Opens side panel, handles Settings CRUD/test messages, and streams Gemini turns over a runtime `Port` |
-| `src/background/geminiRest.ts` | Direct Gemini Interactions REST streaming client, key tester, and secret-redacting error classifier |
+| `src/background/geminiRest.ts` | Direct Gemini Interactions REST streaming client, `usageMetadata` parser, `max_output_tokens`, jittered backoff (429/500/502/503), key tester, and secret-redacting error classifier |
 | `src/background/storage.ts` | `chrome.storage.local` helpers for key validation, masking (`••••abcd`), and model preference |
 | `src/components/SettingsScreen.tsx` | In-panel Settings screen to enter, update, test, and remove your Gemini API key and choose the model |
+| `src/components/TokenUsageSummaryPanel.tsx` | Compact token usage summary (API `usageMetadata` vs `chars/4` estimate) with expandable per-turn breakdown |
 | `src/config/supportedSites.ts` | Amazon India and Flipkart domain & product URL matchers |
 | `src/config/categories.ts` | Category detection, attribute definitions, compatibility check & category presets |
 | `src/config/preferencePresets.ts` | Decision presets, weight metadata, normalization helpers |
 | `src/services/tabs.ts` | Live `chrome.tabs` discovery & lifecycle listeners |
-| `src/services/extractors/` | 4-stage Smart Product Extractor (`smartDomPipeline.ts`, `siteSelectors.ts`, `attributeNormalizer.ts`, `amazonInAdapter.ts`, `flipkartAdapter.ts`, `shared.ts`) |
+| `src/services/extractors/` | 4-stage Smart Product Extractor with dedicated Amazon India (`amazonAdapter.ts`, `amazonInAdapter.ts`) and Flipkart (`flipkartAdapter.ts`) adapters, `smartDomPipeline.ts`, `siteSelectors.ts`, `attributeNormalizer.ts`, `shared.ts` |
 | `src/services/tools/` | Eight typed custom tools (including `deep_extract_product_details`) with schemas & deterministic math |
-| `src/services/agent/` | Multi-turn loop, declarations, prompts, scope validator, background Port client, schema retry |
-| `src/demo/` | Clearly labeled synthetic scenarios (Smartphones, Laptops, Running shoes, Mixed) |
+| `src/services/agent/` | Multi-turn loop, `contextOptimizer.ts` (tool payload compaction & token tracking), declarations, prompts, scope validator, background Port client, schema retry |
+| `src/demo/` | Synthetic product fixtures & scripted turn driver used strictly by automated tests |
 | `scripts/package-extension.mjs` | Packages clean `chrome-extension/` folder + `buywise-chrome-extension.zip` + manifest & security audits |
-| `tests/` | Unit & integration tests (`extraction`, `smartExtraction`, `agentLoop`, `decisionMaking`, `edgeCases`, `categories`, `backgroundGemini`) |
+| `tests/` | 77 unit & integration tests (`extraction`, `smartExtraction`, `amazonAdapter`, `flipkartAdapter`, `agentLoop`, `decisionMaking`, `edgeCases`, `categories`, `backgroundGemini`, `tokenOptimization`) |
 
 *(Note: `server.ts` remains in the repo only for the optional AI Studio web preview iframe, where `chrome.storage.local` is unavailable. Normal Chrome extension usage never connects to `localhost:3000`.)*
 
@@ -88,21 +91,14 @@ npm run build   # Builds dist/, packages chrome-extension/, audits manifest & se
 
 ---
 
-## Quick Test: Two Pairs of Shoes & Two Laptops
+## Quick Test: Two Laptops or Two Pairs of Shoes
 
-### Option A — Instant Demo Mode (works offline, no API key needed)
-1. Open the **BuyWise Agent** side panel and toggle **Demo** (top right).
-2. **Test 1 — Two laptops:** Select **Laptops (2 tabs)** (`₹60,000` default budget). Confirm **Electronics** is detected and click **Start comparison**. Verify all tool calls, seller/return policy, and CPU/RAM/SSD/battery comparisons appear.
-3. **Test 2 — Two pairs of shoes:** Switch to **Running shoes (2 tabs)** (`₹3,500` default budget). Confirm **Footwear** is detected and footwear presets appear. Click **Start comparison** and verify size/color variant differences, unknown variant stock warning, footwear attributes (`Size`, `Material`, `Closure`, `Sole`, `Intended use`), and the subjective-quality disclaimer.
-4. **Test 3 — Unrelated categories:** Switch to **Mixed category (Laptop + Shoes)** and click **Start comparison**. Confirm BuyWise warns that unrelated categories are not directly comparable and returns no misleading winner.
+1. Save your Gemini API key in **Settings** (gear icon, top right).
+2. **Test 1 — Two laptops:** Open two laptop product pages on Amazon India / Flipkart → click refresh → select both → confirm **Electronics** is detected → click **Start comparison**. Verify tool calls, seller/return policy, CPU/RAM/SSD/battery specs, and token usage summary.
+3. **Test 2 — Two pairs of shoes:** Open two running-shoe tabs (with selected sizes/colors) → click refresh → select both → confirm **Footwear** (or override manually) → click **Start comparison**. Verify footwear attributes (`Size`, `Material`, `Closure`, `Sole`, `Intended use`), variant warnings, and the subjective-quality disclaimer.
+4. **Test 3 — Unrelated categories:** Select one laptop tab and one shoe tab and click **Start comparison**. Confirm BuyWise warns that unrelated categories are not directly comparable and returns no misleading winner.
 
-*(Optional: check **"Send fixtures to real Gemini API"** in Demo Mode to run the exact same fixtures through your saved API key.)*
-
-### Option B — Live Chrome Tabs
-1. Save your Gemini API key in **Settings**.
-2. Toggle **Live** in the side panel header.
-3. Open **two laptop tabs** on Amazon India / Flipkart → click refresh → select both → confirm **Electronics** → click **Start comparison**.
-4. Open **two running-shoe tabs** (with selected sizes/colors) → click refresh → select both → confirm **Footwear** (or override manually) → click **Start comparison**.
+*(Automated offline tests in `tests/` exercise the same agent loop and tools using fixtures in `src/demo/` and `tests/fixtures/` via `npm run test`.)*
 
 ---
 
@@ -165,12 +161,38 @@ BuyWise uses a self-contained, MV3-safe 4-stage extraction pipeline (`runSmartDo
 
 ---
 
+## Dedicated Store Adapters & Smart Extraction Details
+
+- **Amazon India (`src/services/extractors/amazonAdapter.ts`):** Inspects `#prodDetails` and `.a-expander-container` sections (including collapsed `.prodDetTable` rows without unnecessary clicking), alternative tables, detail bullets, and JSON-LD; preserves `originalLabel` and `sourceSection`; excludes feedback/CSRF rows; and falls back to expanding only empty collapsed headers.
+- **Flipkart (`src/services/extractors/flipkartAdapter.ts`):** Handles the `"All details"` clipped accordion (`overflow: hidden`), nested `div` tabs (`Specifications`, `Description`, `Warranty`, `Manufacturer info`), `"Show More"` / `"See more"` controls, and `grid-formation` / `grid-formation-dynamic` pairs while preserving hidden/clipped attributes and flagging conflicts.
+
+---
+
+## Token Optimization & Usage Tracking (`src/services/agent/contextOptimizer.ts`)
+
+BuyWise preserves the **complete chronological interaction history** on every turn while minimizing redundant input tokens sent to Gemini:
+
+- **Compact model payloads:** Strips UI-only/duplicate fields (`extractionReport`, `stageLog`, `discoveredSections`, `interactionSummary`, `imageUrl`, duplicate `categoryAttributes`, `not_found` placeholders) from `function_result` steps sent to Gemini. The **full uncompacted payloads** remain visible in the Activity timeline.
+- **Duplicate-extraction suppression:** Repeated `extract_product_details` / `deep_extract_product_details` calls on the same tab return a short stub instead of re-injecting identical product data.
+- **Deterministic offloading:** Discount percentages, totals, sorting, conflicts, scoring, and validation run in TypeScript rather than consuming model tokens.
+- **API vs. estimated tracking:** `TokenUsageSummaryPanel` displays cumulative and per-turn token metrics, clearly distinguishing actual Gemini `usageMetadata` from offline `chars/4` estimates.
+- **Output caps & retry safeguards:** Sets task-appropriate `max_output_tokens` per turn and retries HTTP `429`/`500`/`502`/`503` with bounded exponential backoff + jitter (honoring `Retry-After`). Never retries `400`/`401`/`403`/`404`.
+
+Measured 5-turn input token savings (offline `chars/4` estimate):
+
+| Scenario | Baseline | Optimized | Reduction |
+| --- | ---: | ---: | ---: |
+| Laptop fixtures (`extract_product_details`) | 27,376 | 14,233 | **-48.0%** |
+| Real Amazon + Flipkart HTML (`deep_extract_product_details`) | 83,964 | 17,660 | **-79.0%** |
+
+---
+
 ## Agent Loop Explanation (`src/services/agent/agentLoop.ts`)
 
-1. **Full-history stateless loop:** Sends the entire accumulated `history` (`user_input`, `thought` signatures, `model_output`, `function_call`, `function_result`) on every turn with `store: false`.
+1. **Full-history stateless loop:** Sends the entire accumulated `history` (`user_input`, `thought` signatures, `model_output`, `function_call`, `function_result`) on every turn with `store: false`, using compacted tool results inside history and full payloads in the UI.
 2. **Multiple tool calls per turn:** Validates tool name, argument types, and selected-tab scope before running every tool call.
 3. **No hidden reasoning leakage:** Thought signatures stay in memory for replay; hidden reasoning text is never emitted to the UI timeline.
-4. **No-repeat inspection guard:** Prevents looping on unavailable specs (`alreadyChecked: true`).
+4. **No-repeat inspection & extraction guards:** Prevents looping on unavailable specs (`alreadyChecked: true`) and avoids duplicating identical extraction results for the same tab.
 5. **Limits, timeouts & instant cancellation:** `DEFAULT_MAX_TURNS = 8`, `35s` per-turn timeout, `120s` total timeout, and **Stop** aborts the active `fetch()` inside the background service worker immediately.
 6. **Budget-honesty guard & schema retry:** Downgrades `within_budget` to `unknown` when price/delivery is incomplete; retries once with exact schema errors if final JSON fails validation.
 
